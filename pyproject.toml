@@ -1,0 +1,27 @@
+[project]
+name = "pdf-translater"
+version = "0.1.0"
+description = "Local English–Chinese PDF translation for Windows"
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "pdf2zh-next==2.10.2",
+    "babeldoc==0.7.1",
+    "pymupdf>=1.26.7,<2",
+    "python-dotenv>=1.0,<2",
+    "filelock>=3.18,<4",
+    "gradio>=5.35,<5.36",
+    "rapidocr==3.10.1",
+    "httpx>=0.28,<1",
+    "openai>=2,<4",
+]
+
+[project.scripts]
+pdf-translater = "pdf_translater.cli:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.uv]
+environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]
