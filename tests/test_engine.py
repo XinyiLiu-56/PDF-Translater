@@ -4,6 +4,9 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from unittest.mock import Mock
+
+from pdf_translater.cancel import Cancellation, TranslationStopped
 from pdf_translater.config import private_environment
 
 
@@ -91,6 +94,19 @@ def verify_translator(reuse: bool) -> None:
 
 
 class EngineTest(unittest.TestCase):
+    def test_stop_interrupts_only_the_registered_worker(self):
+        task, other = Cancellation(), Cancellation()
+        worker, unrelated = Mock(), Mock()
+        worker.poll.return_value = unrelated.poll.return_value = None
+        with other.watch(unrelated):
+            with self.assertRaises(TranslationStopped), task.watch(worker):
+                task.stop()
+                worker.terminate.assert_called_once_with()
+            other.check()
+        unrelated.terminate.assert_not_called()
+        with self.assertRaises(TranslationStopped), task.watch(Mock()):
+            self.fail("A cancelled submission started another worker")
+
     def test_openai_retry_qps_concurrency_and_persistent_cache(self):
         with TemporaryDirectory() as directory:
             env = private_environment(Path(directory))

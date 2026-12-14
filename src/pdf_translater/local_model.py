@@ -12,6 +12,7 @@ from urllib.request import ProxyHandler, build_opener
 
 from filelock import FileLock, Timeout
 
+from .cancel import Cancellation
 from .config import ApiConfig
 
 HOST = "127.0.0.1"
@@ -21,12 +22,13 @@ MODEL_FILE = "Hy-MT3-7B-Q4_K_M.gguf"
 
 
 def _ready_api(
-    port: int, process: subprocess.Popen | None, log_file: Path
+    port: int, process: subprocess.Popen | None, log_file: Path, cancel: Cancellation
 ) -> ApiConfig:
     origin = f"http://{HOST}:{port}"
     client = build_opener(ProxyHandler({}))
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
+        cancel.check()
         if process is not None and process.poll() is not None:
             raise RuntimeError(f"本地混元启动失败，请查看日志 {log_file}。")
         try:
@@ -72,8 +74,10 @@ def _stop(process: subprocess.Popen) -> None:
 
 
 @contextmanager
-def local_model(root: Path, port: int = PORT) -> Iterator[ApiConfig]:
+def local_model(root: Path, port: int = PORT, *, cancel: Cancellation | None = None) -> Iterator[ApiConfig]:
     """Use an existing local endpoint, or own the model process for this submission."""
+    cancel = cancel or Cancellation()
+    cancel.check()
     profile = root / ".env.local"
     if profile.is_file():
         yield ApiConfig.read(profile, local=True)
@@ -88,7 +92,7 @@ def local_model(root: Path, port: int = PORT) -> Iterator[ApiConfig]:
                 probe.settimeout(0.5)
                 listening = probe.connect_ex((HOST, port)) == 0
             if listening:
-                yield _ready_api(port, None, log_file)
+                yield _ready_api(port, None, log_file, cancel)
                 return
 
             install = root / ".llama.cpp"
@@ -155,7 +159,7 @@ def local_model(root: Path, port: int = PORT) -> Iterator[ApiConfig]:
             ):
                 atexit.register(_stop, process)
                 try:
-                    yield _ready_api(port, process, log_file)
+                    yield _ready_api(port, process, log_file, cancel)
                 finally:
                     atexit.unregister(_stop)
                     _stop(process)

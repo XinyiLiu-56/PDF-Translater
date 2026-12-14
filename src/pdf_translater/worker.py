@@ -103,6 +103,17 @@ def main() -> int:
     try:
         request = json.load(sys.stdin)
         tempfile.tempdir = request["directory"]
+        if request.get("ocr_input"):
+            from .ocr import ImageOCR
+
+            output = Path(request["directory"]) / "with-ocr.pdf"
+            ocr = ImageOCR(ApiConfig(**request["api"]), request["qps"], request["target_lang"])
+            try:
+                ocr.apply(Path(request["source"]), Path(request["ocr_input"]), output)
+            finally:
+                ocr.close()
+            emit({"type": "finish", "path": str(output)})
+            return 0
         emit(
             {"type": "progress", "percent": 0, "stage": "正在初始化翻译引擎和版面资源"}
         )

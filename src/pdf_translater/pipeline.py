@@ -10,6 +10,7 @@ import pymupdf as pdf
 from filelock import FileLock, Timeout
 
 from . import engine
+from .cancel import Cancellation
 from .config import ApiConfig
 from .layout import Layout, compose, open_pdf, validate_part
 
@@ -54,12 +55,15 @@ def translate(
     work_dir: str | Path = ".work",
     api_config: ApiConfig | None = None,
     progress: Callable[[Progress], None] | None = None,
+    cancel: Cancellation | None = None,
 ) -> Path:
     """Translate a PDF and return the path of the selected output layout.
 
     The page selector is a one-based page or inclusive range. Run the same
     request after an interruption to resume its completed PDF chunks.
     """
+    cancel = cancel or Cancellation()
+    cancel.check()
     if qps < 1 or workers < 1 or chunk_pages < 1:
         raise ValueError("QPS、并发数和每批页数必须为正整数。")
     mode = Layout(layout)
@@ -82,6 +86,7 @@ def translate(
     work = Path(work_dir).resolve()
     destination = Path(output_dir).resolve()
     source_hash = _digest(source_path)
+    cancel.check()
     job_key = hashlib.sha256(
         json.dumps(
             [
@@ -110,6 +115,8 @@ def translate(
 
     def report(fraction: float, message: str) -> None:
         nonlocal last
+        if fraction < 1:
+            cancel.check()
         last = max(last, min(fraction, 1.0))
         if progress:
             progress(Progress(last, message))
@@ -143,6 +150,7 @@ def translate(
             with open_pdf(snapshot) as original:
                 translated = []
                 for start in range(first, end, chunk_pages):
+                    cancel.check()
                     stop = min(start + chunk_pages, end)
                     part = job / f"pages-{start + 1:05d}-{stop:05d}.pdf"
                     description = f"第 {start + 1}–{stop} 页"
@@ -184,30 +192,27 @@ def translate(
                                     original, from_page=start, to_page=stop - 1
                                 )
                                 subset.save(source)
-                            translated_path = engine.translate_part(
-                                source,
-                                staging_path,
-                                api,
-                                home=worker_home,
-                                source_lang=source_lang,
-                                target_lang=target_lang,
-                                qps=qps,
-                                workers=workers,
-                                update=part_progress,
-                            )
-                            validate_part(translated_path, stop - start)
-                            if ocr:
-                                from .ocr import ImageOCR
+                            def run_worker(ocr_input=None):
+                                path = engine.translate_part(
+                                    source, staging_path, api,
+                                    home=worker_home,
+                                    source_lang=source_lang,
+                                    target_lang=target_lang,
+                                    qps=qps,
+                                    workers=workers,
+                                    update=part_progress,
+                                    cancel=cancel,
+                                    ocr_input=ocr_input,
+                                )
+                                cancel.check()
+                                validate_part(path, stop - start)
+                                return path
 
-                                part_progress(98, '正在识别和回填图中文字')
-                                image_ocr = ImageOCR(api, qps, target_lang)
-                                try:
-                                    ocr_path = staging_path / 'with-ocr.pdf'
-                                    image_ocr.apply(source, translated_path, ocr_path)
-                                    validate_part(ocr_path, stop - start)
-                                    translated_path = ocr_path
-                                finally:
-                                    image_ocr.close()
+                            translated_path = run_worker()
+                            if ocr:
+                                part_progress(98, "正在识别和回填图中文字")
+                                translated_path = run_worker(translated_path)
+                            cancel.check()
                             translated_path.rename(part)
                         part_progress(100, "已保存断点")
                     translated.append(part)
@@ -215,8 +220,9 @@ def translate(
                 report(0.98, "正在合成输出")
                 with TemporaryDirectory(dir=destination) as staging:
                     result = Path(staging) / "output.pdf"
-                    compose(original, first, translated, result, mode)
+                    compose(original, first, translated, result, mode, cancel=cancel)
                     validate_part(result, expected)
+                    cancel.check()
                     result.rename(output)
                 return finish()
     except Timeout:

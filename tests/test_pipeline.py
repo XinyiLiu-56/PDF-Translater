@@ -7,6 +7,7 @@ import pymupdf as pdf
 from filelock import FileLock
 
 from pdf_translater import pipeline, translate
+from pdf_translater.cancel import Cancellation, TranslationStopped
 from pdf_translater.config import ApiConfig
 from pdf_translater.layout import Layout, compose
 
@@ -125,6 +126,40 @@ class PipelineTest(unittest.TestCase):
         with pdf.open(chinese) as document:
             self.assertEqual(document.page_count, 103)
             self.assertIn("中文译文", document[-1].get_text())
+
+    def test_stop_during_ocr_keeps_only_completed_batches_and_allows_retry(self):
+        make_pdf(self.source, 3)
+        options = dict(self.options, ocr=True, chunk_pages=1)
+        token = Cancellation()
+        ocr_calls = 0
+
+        def stop_in_second_ocr(*args, ocr_input, cancel, **kwargs):
+            nonlocal ocr_calls
+            if ocr_input is None:
+                return fake_engine(*args, **kwargs)
+            ocr_calls += 1
+            if ocr_calls == 2:
+                self.assertIs(cancel, token)
+                cancel.stop()
+            return ocr_input
+
+        with (
+            patch.object(pipeline.engine, "translate_part", side_effect=stop_in_second_ocr),
+            self.assertRaises(TranslationStopped),
+        ):
+            translate(self.source, cancel=token, **options)
+        job = next((self.root / "work/jobs").iterdir())
+        self.assertEqual([p.name for p in job.glob("pages-*.pdf")], ["pages-00001-00001.pdf"])
+        self.assertFalse(any(p.is_dir() for p in job.iterdir()))
+        self.assertFalse(list(self.root.glob("output/*.pdf")))
+
+        with patch.object(
+            pipeline.engine, "translate_part", side_effect=stop_in_second_ocr
+        ) as engine:
+            result = translate(self.source, **options)
+        self.assertEqual(engine.call_count, 4)  # Two remaining pages, body + OCR.
+        with pdf.open(result) as document:
+            self.assertEqual(document.page_count, 3)
 
     def test_same_endpoint_lock_blocks_other_job(self):
         make_pdf(self.source, 2)

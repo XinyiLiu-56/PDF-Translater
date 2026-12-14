@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pymupdf as pdf
 
+from .cancel import Cancellation
+
 
 class Layout(StrEnum):
     SIDE_BY_SIDE = "side-by-side"
@@ -51,10 +53,14 @@ def compose(
     parts: list[Path],
     output: Path,
     mode: Layout,
+    *,
+    cancel: Cancellation | None = None,
 ) -> None:
     """Use PDF page objects so text, vector graphics and images remain intact."""
+    cancel = cancel or Cancellation()
     with pdf.open() as translated, pdf.open() as result:
         for path in parts:
+            cancel.check()
             with open_pdf(path) as part:
                 translated.insert_pdf(part)
 
@@ -63,6 +69,7 @@ def compose(
             result.insert_pdf(translated)
         elif mode == Layout.ALTERNATING:
             for index in range(page_count):
+                cancel.check()
                 result.insert_pdf(
                     source, from_page=first + index, to_page=first + index
                 )
@@ -70,6 +77,7 @@ def compose(
         else:
             rows_per_page = 2 if mode == Layout.TWO_ROWS else 1
             for index in range(0, page_count, rows_per_page):
+                cancel.check()
                 sizes = []
                 for row_index in range(index, min(index + rows_per_page, page_count)):
                     left = source[first + row_index].rect
@@ -120,4 +128,5 @@ def compose(
                 outline.append([level, title, out_index + 1])
         if outline:
             result.set_toc(outline)
+        cancel.check()
         result.save(output, garbage=3, deflate=True)

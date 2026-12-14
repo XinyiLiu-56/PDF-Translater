@@ -8,6 +8,7 @@ from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .cancel import Cancellation
 from .config import ApiConfig, private_environment
 
 
@@ -26,7 +27,11 @@ def translate_part(
     qps: int,
     workers: int,
     update: Callable[[float, str], None],
+    cancel: Cancellation | None = None,
+    ocr_input: Path | None = None,
 ) -> Path:
+    cancel = cancel or Cancellation()
+    cancel.check()
     request = json.dumps(
         {
             "source": str(source),
@@ -36,6 +41,7 @@ def translate_part(
             "target_lang": target_lang,
             "qps": qps,
             "workers": workers,
+            "ocr_input": str(ocr_input) if ocr_input else None,
         }
     )
     env = private_environment(home)
@@ -43,8 +49,14 @@ def translate_part(
         env["NO_PROXY"] = ",".join(
             filter(None, (env.get("NO_PROXY"), "localhost", "127.0.0.1", "::1"))
         )
+    executable = sys.executable
+    if sys.platform == "win32" and sys.executable != sys._base_executable:
+        # Match multiprocessing's Windows venv handling. Terminating the
+        # redirector alone would leave the actual translator running.
+        executable = sys._base_executable
+        env["__PYVENV_LAUNCHER__"] = sys.executable
     with subprocess.Popen(
-        [sys.executable, "-m", "pdf_translater.worker"],
+        [executable, "-m", "pdf_translater.worker"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -56,21 +68,24 @@ def translate_part(
         result = None
         error = None
         try:
-            process.stdin.write(request)
-            process.stdin.close()
-            for line in process.stdout:
-                if not line.startswith("PDF_TRANSLATER "):
-                    continue
-                event = json.loads(line.removeprefix("PDF_TRANSLATER "))
-                if event["type"] == "progress":
-                    update(event["percent"], event["stage"])
-                elif event["type"] == "finish":
-                    result = Path(event["path"])
-                elif event["type"] == "error":
-                    error = event["category"]
-            if process.wait() != 0 or result is None:
+            with cancel.watch(process):
+                process.stdin.write(request)
+                process.stdin.close()
+                for line in process.stdout:
+                    if not line.startswith("PDF_TRANSLATER "):
+                        continue
+                    event = json.loads(line.removeprefix("PDF_TRANSLATER "))
+                    if event["type"] == "progress":
+                        update(event["percent"], event["stage"])
+                    elif event["type"] == "finish":
+                        result = Path(event["path"])
+                    elif event["type"] == "error":
+                        error = event["category"]
+                process.wait()
+            if process.returncode != 0 or result is None:
+                stage = "图中文字识别与翻译" if ocr_input else "翻译引擎"
                 raise EngineError(
-                    f"翻译引擎失败（{error or 'worker exit'}）。已完成的批次会保留。"
+                    f"{stage}失败（{error or 'worker exit'}）。已完成的批次会保留。"
                 )
         finally:
             if process.poll() is None:
